@@ -39,6 +39,12 @@ def get_dataset_specified_config(dataset, trainer, task):
                 "TRAINER.MMRL.REG_WEIGHT": 0.01,
             },
         }.get(dataset, {})
+        
+        # Add EDoRA default config
+        cfg.update({
+            "TRAINER.MMRL.USE_EDORA": True,
+            "TRAINER.MMRL.EDORA_RANK": 16
+        })
     else:
         if task in ["B2N", "FS"]:
             cfg = {

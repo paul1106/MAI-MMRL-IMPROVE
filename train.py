@@ -96,6 +96,8 @@ def extend_cfg(cfg):
     cfg.TRAINER.MMRL.REP_DIM = 512
     cfg.TRAINER.MMRL.N_REP_TOKENS = 5  # number of representation tokens per layer
     cfg.TRAINER.MMRL.PREC = "fp16"  # fp16, fp32, amp
+    cfg.TRAINER.MMRL.USE_EDORA = True  # Enable EDoRA for parameter-efficient fine-tuning
+    cfg.TRAINER.MMRL.EDORA_RANK = 16  # Rank for EDoRA decomposition
     cfg.DATASET.SUBSAMPLE_CLASSES = "all"  # all, base or new
     cfg.TASK = "B2N" #B2N, CD, FS
 

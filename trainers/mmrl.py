@@ -15,6 +15,7 @@ from dassl.utils import load_pretrained_weights, load_checkpoint
 from dassl.optim import build_optimizer, build_lr_scheduler
 from clip import clip
 from clip.simple_tokenizer import SimpleTokenizer as _Tokenizer
+from trainers.edora import EDoRALinear
 
 _tokenizer = _Tokenizer()
 
@@ -171,8 +172,20 @@ class MultiModalRepresentationLearner(nn.Module):
         self.compound_rep_tokens = nn.Parameter(torch.empty(n_rep_tokens, rep_dim))
         nn.init.normal_(self.compound_rep_tokens, std=0.02)
 
-        single_layer_r2v = nn.Linear(rep_dim, visual_dim)
-        single_layer_r2t = nn.Linear(rep_dim, text_dim)
+        # Use EDoRA for projection heads
+        edora_rank = cfg.TRAINER.MMRL.get('EDORA_RANK', 16)  # Default rank=16
+        use_edora = cfg.TRAINER.MMRL.get('USE_EDORA', True)  # Enable EDoRA by default
+        
+        if use_edora:
+            single_layer_r2v = EDoRALinear(rep_dim, visual_dim, rank=edora_rank, bias=False)
+            single_layer_r2t = EDoRALinear(rep_dim, text_dim, rank=edora_rank, bias=False)
+            print(f"✓ Using EDoRA with rank={edora_rank} for projection heads")
+            print(f"  R2V params: {single_layer_r2v.trainable_parameters} trainable (vs {rep_dim * visual_dim} original)")
+            print(f"  R2T params: {single_layer_r2t.trainable_parameters} trainable (vs {rep_dim * text_dim} original)")
+        else:
+            single_layer_r2v = nn.Linear(rep_dim, visual_dim, bias=False)
+            single_layer_r2t = nn.Linear(rep_dim, text_dim, bias=False)
+            print("✓ Using standard nn.Linear for projection heads")
 
         self.compound_rep_tokens_r2vproj = _get_clones(single_layer_r2v, self.rep_layers_length)
         self.compound_rep_tokens_r2tproj = _get_clones(single_layer_r2t, self.rep_layers_length)
