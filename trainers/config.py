@@ -39,6 +39,11 @@ def get_dataset_specified_config(dataset, trainer, task):
                 "TRAINER.MMRL.REG_WEIGHT": 0.01,
             },
         }.get(dataset, {})
+        # Add default entropy-based router parameters
+        cfg.update({
+            "TRAINER.MMRL.ENTROPY_THRESHOLD": 2.5,
+            "TRAINER.MMRL.ENTROPY_SCALE": 5.0,
+        })
     else:
         if task in ["B2N", "FS"]:
             cfg = {

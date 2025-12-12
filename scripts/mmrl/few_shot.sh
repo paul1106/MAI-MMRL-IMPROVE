@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # custom config
-DATA=PATH/TO/YOUR/DATASETS
+DATA=/project/aimm/cboru1106/datasets
 TRAINER=MMRL
 SHOTS=16
 

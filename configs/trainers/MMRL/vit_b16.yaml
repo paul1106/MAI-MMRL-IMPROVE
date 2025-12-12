@@ -37,3 +37,5 @@ TRAINER:
     REP_LAYERS: [6, 7, 8, 9, 10, 11, 12]
     PREC: "amp"
     REP_DIM: 512
+    ENTROPY_THRESHOLD: 0.15  # Set based on training final epoch entropy (~0.10)
+    ENTROPY_SCALE: 50.0  # Increased scale for sharper gate transition      # Controls sharpness of the gate switch

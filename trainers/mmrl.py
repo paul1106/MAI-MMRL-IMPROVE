@@ -8,6 +8,7 @@ from torch.nn.modules.loss import _Loss
 
 from tqdm import tqdm
 import copy
+import numpy as np
 
 from dassl.engine import TRAINER_REGISTRY, TrainerX
 from dassl.metrics import compute_accuracy
@@ -206,6 +207,9 @@ class CustomCLIP(nn.Module):
         self.text_features_for_inference = None
         self.compound_rep_tokens_text_for_inference = None
         self.compound_rep_tokens_visual_for_inference = None
+        # Entropy-based router parameters
+        self.entropy_threshold = cfg.TRAINER.MMRL.ENTROPY_THRESHOLD
+        self.entropy_scale = cfg.TRAINER.MMRL.ENTROPY_SCALE
 
 
     def forward(self, image):
@@ -228,11 +232,24 @@ class CustomCLIP(nn.Module):
         image_features_rep = image_features_rep / image_features_rep.norm(dim=-1, keepdim=True)
         text_features = text_features / text_features.norm(dim=-1, keepdim=True)
 
-        logits = 100. * image_features @ text_features.t()
+        logits_clip = 100. * image_features @ text_features.t()
         logits_rep = 100. * image_features_rep @ text_features.t()
-        logits_fusion = alpha * logits + (1 - alpha) * logits_rep
+        logits_fusion_base = alpha * logits_clip + (1 - alpha) * logits_rep
+        
+        # Calculate entropy from logits_clip for entropy-based routing
+        probs = F.softmax(logits_clip, dim=-1)  # Convert logits to probabilities
+        entropy = -(probs * torch.log(probs + 1e-10)).sum(dim=-1)  # H(x) = -sum(p(x) * log(p(x)))
+        
+        # Calculate gate using entropy-based router
+        # Low entropy (confident/Base) -> gate ≈ 1 (enable MMRL features)
+        # High entropy (uncertain/Novel) -> gate ≈ 0 (disable MMRL, use original CLIP)
+        gate = torch.sigmoid(self.entropy_scale * (self.entropy_threshold - entropy))  # Shape: (batch_size,)
+        gate = gate.unsqueeze(1)  # Shape: (batch_size, 1) for broadcasting
+        
+        # Dynamic fusion using gate
+        logits_fusion = logits_clip + gate * (logits_fusion_base - logits_clip)
 
-        return logits, logits_rep, logits_fusion, image_features, text_features
+        return logits_clip, logits_rep, logits_fusion, image_features, text_features, entropy.mean(), gate.mean()
 
 
 class MMRL_Loss(_Loss):
@@ -347,7 +364,7 @@ class MMRL(TrainerX):
                     image_features_clip = self.image_encoder_clip(image.type(self.dtype))
                     image_features_clip = image_features_clip / image_features_clip.norm(dim=-1, keepdim=True)
                           
-                logits, logits_rep, logits_fusion, image_features, text_features = model(image)
+                logits, logits_rep, logits_fusion, image_features, text_features, entropy_mean, gate_mean = model(image)
                 text_features = text_features[0:self.num_classes] #Crop the returned text_features for multi-GPU compatibility
 
                 loss = self.criterion(logits, logits_rep, 
@@ -364,7 +381,7 @@ class MMRL(TrainerX):
                 image_features_clip = self.image_encoder_clip(image.type(self.dtype))
                 image_features_clip = image_features_clip / image_features_clip.norm(dim=-1, keepdim=True)
 
-            logits, logits_rep, logits_fusion, image_features, text_features = model(image)
+            logits, logits_rep, logits_fusion, image_features, text_features, entropy_mean, gate_mean = model(image)
             text_features = text_features[0:self.num_classes] #Crop the returned text_features for multi-GPU compatibility
             
             loss = self.criterion(logits, logits_rep, 
@@ -379,7 +396,9 @@ class MMRL(TrainerX):
 
         output = logits_fusion
         loss_summary = {"loss": loss.item(),
-                        'acc': compute_accuracy(output, label)[0].item()
+                        'acc': compute_accuracy(output, label)[0].item(),
+                        'entropy': entropy_mean.item() if torch.is_tensor(entropy_mean) else entropy_mean,
+                        'gate': gate_mean.item() if torch.is_tensor(gate_mean) else gate_mean
                         }
 
         if (self.batch_idx + 1) == self.num_batches:
@@ -414,9 +433,17 @@ class MMRL(TrainerX):
 
         print(f"Evaluate on the *{split}* set")
 
+        # Track entropy and gate statistics during testing
+        all_entropies = []
+        all_gates = []
+
         for batch_idx, batch in enumerate(tqdm(data_loader)):
             input, label = self.parse_batch_test(batch)
-            logits, _, logits_fusion, _, _, = self.model(input)
+            logits, _, logits_fusion, _, _, entropy, gate = self.model(input)
+
+            # Collect entropy and gate statistics
+            all_entropies.append(entropy.item())
+            all_gates.append(gate.item())
 
             if task == "B2N":
                 output = logits_fusion if sub_cls == "base" else logits
@@ -430,6 +457,21 @@ class MMRL(TrainerX):
             self.evaluator.process(output, label)
 
         results = self.evaluator.evaluate()
+        
+        # Log entropy and gate statistics for testing
+        if len(all_entropies) > 0:
+            avg_entropy = np.mean(all_entropies)
+            avg_gate = np.mean(all_gates)
+            std_entropy = np.std(all_entropies)
+            std_gate = np.std(all_gates)
+            print(f"*** Test {split.upper()} - Avg Entropy: {avg_entropy:.4f} (±{std_entropy:.4f}), Avg Gate: {avg_gate:.4f} (±{std_gate:.4f}) ***")
+            
+            # Save detailed entropy data to file for later analysis
+            entropy_save_path = osp.join(self.output_dir, f"entropy_data_{sub_cls if task == 'B2N' else 'test'}.txt")
+            with open(entropy_save_path, 'w') as f:
+                for ent, g in zip(all_entropies, all_gates):
+                    f.write(f"{ent:.6f}\t{g:.6f}\n")
+            print(f"*** Entropy data saved to: {entropy_save_path} ***")
 
         for k, v in results.items():
             tag = f"{split}/{k}"
